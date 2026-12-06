@@ -310,7 +310,7 @@ var DEFAULT_EX=[
 
 /* 曜日(0=日)ごとのメニュー: [種目, 重量, 回数, セット] */
 var DEFAULT_PROGRAM={
- name:"4週間プログラム",start:"2026-11-16",weeks:4,version:11,
+ name:"4週間プログラム",start:"2026-11-16",weeks:4,version:12,
  days:{
   "1":{label:"押す（重め）",items:[["チェストプレス",40,"8-10",3],["インクラインチェストプレス",25,"8-10",3],["ペックデッキフライ",32,"8-10",3],["ショルダープレス",20,"8-10",3],["アシストディップス",25,"6-8",3]]},
   "2":{label:"引く＋腕",items:[["ラットプルダウン",40,"8-10",3],["シーテッドロー",20,"10",3],["シーテッドケーブルロウ",40,"8-10",3],["ディップチンアシスト",35,"6-8",3],["リアデルトフライ",25,"10",3],["アームカール",20,"10",3]]},
@@ -690,12 +690,13 @@ function renderRec(){
     if(pb) tgt+='<br>自己ベスト '+pb.w+"kg × "+pb.r+"回";
     if(pb&&nb&&better(e.ex,nb,pb)) tgt+='<br><span class="upnote">★ 自己ベスト更新 '+nb.w+"kg × "+nb.r+"回</span>";
     if(e.up) tgt+='<br><span class="upnote">'+(e.up.assist?"↓ 前回全セット"+e.up.reps+"回達成のためアシストを":"↑ 前回全セット"+e.up.reps+"回達成のため")+e.up.from+"kg → "+e.up.to+"kgに"+(e.up.assist?"軽減":"増量")+(e.up.target?"（目標"+e.up.target+"回〜）":"")+"</span>";
+    if(e.hold) tgt+='<br><span class="upnote">→ 全セット'+e.hold.need+'回で'+e.hold.to+'kgへ'+(e.hold.assist?'軽減':'増量')+'</span>';
     h+='<section class="entry" data-i="'+i+'"><div class="etop"><h3>'+esc(e.ex)+'</h3><span class="tag">'+esc(info.p)+'</span>'+
        '<button class="x" data-act="delEntry" data-i="'+i+'" aria-label="'+esc(e.ex)+'を削除">×</button></div>'+
        (tgt?'<div class="target">'+tgt+"</div>":'<div class="target"></div>')+'<div class="sets">';
     (e.sets||[]).forEach(function(s,j){
       h+='<span class="sn">'+(j+1)+'</span><select data-f="w" data-i="'+i+'" data-j="'+j+'" aria-label="'+(j+1)+'セット目の重量">'+weightOptions(info,s.w)+'</select>'+
-         '<span class="unit"><input type="number" inputmode="numeric" min="0" step="1"'+(info.m&&info.u==="回"?' max="'+MAX_REPS+'"':"")+' data-f="r" data-i="'+i+'" data-j="'+j+'" value="'+esc(s.r)+'" placeholder="'+esc(e.up&&e.up.target?e.up.target:(e.tr||"").split("-").pop())+'" aria-label="'+(j+1)+'セット目の'+(info.u==="秒"?"秒数":"回数")+'"><i>'+esc(info.u)+'</i></span>'+
+         '<span class="unit"><input type="number" inputmode="numeric" min="0" step="1"'+(info.m&&info.u==="回"?' max="'+MAX_EXT_REPS+'"':"")+' data-f="r" data-i="'+i+'" data-j="'+j+'" value="'+esc(s.r)+'" placeholder="'+esc(e.up&&e.up.target?e.up.target:(e.tr||"").split("-").pop())+'" aria-label="'+(j+1)+'セット目の'+(info.u==="秒"?"秒数":"回数")+'"><i>'+esc(info.u)+'</i></span>'+
          '<button class="sx" data-act="delSet" data-i="'+i+'" data-j="'+j+'" aria-label="'+(j+1)+'セット目を削除">−</button>';
     });
     h+='</div><div class="erow"><button class="mini" data-act="addSet" data-i="'+i+'">＋ セット</button>'+
@@ -1341,6 +1342,7 @@ function openAdd(){
 }
 function closeSheet(){sheet.classList.remove("open");}
 var MAX_REPS=10;
+var MIN_UP_TARGET=5,MAX_EXT_REPS=20; /* 増量後の目標がこれ未満なら、今の重さで回数を伸ばしてから増量（最大20回） */
 function stagesFor(name){if(ONLY[name]) return ONLY[name].slice();var l=STAGES.concat(EXTRA[name]||[]);return l.filter(function(v,i){return l.indexOf(v)===i;}).sort(function(a,b){return a-b;});}
 function stepWeight(name,w,dir){
   var l=stagesFor(name),v=Number(w),i=l.indexOf(v);
@@ -1378,21 +1380,27 @@ function suggest(name,baseW,tr,ts,sameDow,deload){
   var ds=doneSets(last.entry),lw=Number(ds[0].w);
   if(isNaN(lw)||ds[0].w==="") return {w:baseW,last:last};
   var up=upperOf(tr)||upperOf(last.entry.tr),planned=last.entry.ts||ds.length;
-  var hit=!!up&&ds.length>=planned&&ds.every(function(x){return Number(x.r)>=up&&Number(x.w)===lw;});
-  if(hit&&!deload){
+  var sameW=ds.length>=planned&&ds.every(function(x){return Number(x.w)===lw;});
+  var minR=sameW?Math.min.apply(null,ds.map(function(x){return Number(x.r)||0;})):0;
+  if(!!up&&sameW&&minR>=up&&!deload){
     var assist=ASSIST.indexOf(name)>=0,nw=stepWeight(name,lw,assist?-1:1);
     if(nw!==lw){
       var bw=assist?latestBW():0,fl=assist?bw-lw:lw,tl=assist?bw-nw:nw,tg=null;
-      if(fl>0&&tl>0) tg=epleyReps(fl,up,tl,up);
-      return {w:nw,up:{from:lw,to:nw,reps:up,assist:assist,target:tg},last:last};
+      if(fl>0&&tl>0){
+        /* 増量後の目標が5回未満になる段差なら、目標5回に届く回数まで今の重さで伸ばす */
+        var need=up;while(need<=MAX_EXT_REPS&&epleyRaw(fl,need,tl)<MIN_UP_TARGET) need++;
+        if(need<=MAX_EXT_REPS&&minR<need) return {w:lw,hold:{to:nw,need:need,from:up,assist:assist},last:last};
+        tg=epleyReps(fl,minR,tl,up);
+      }
+      return {w:nw,up:{from:lw,to:nw,reps:minR,assist:assist,target:tg},last:last};
     }
   }
   return {w:lw,last:last};
 }
 /* Epley式：換算回数＝(元の負荷÷新しい負荷)×(30＋元の回数)−30。目標は四捨五入＋1回（上限を超えない） */
+function epleyRaw(fromLoad,fromReps,toLoad){return Math.round(fromLoad/toLoad*(30+fromReps)-30)+1;}
 function epleyReps(fromLoad,fromReps,toLoad,cap){
-  var t=Math.round(fromLoad/toLoad*(30+fromReps)-30)+1;
-  return Math.max(1,Math.min(cap||MAX_REPS,t));
+  return Math.max(1,Math.min(cap||MAX_REPS,epleyRaw(fromLoad,fromReps,toLoad)));
 }
 /* アシスト系の実負荷用：計測タブの最新の体重 */
 function latestBW(){
@@ -1403,11 +1411,13 @@ function latestBW(){
 }
 function addSuggested(name,baseW,tr,ts,sameDow,deload){
   var sg=suggest(name,baseW,tr,ts,sameDow,deload);
-  if(sg.up&&sg.up.target) tr=sg.up.target+"-"+sg.up.reps;
+  if(sg.up&&sg.up.target) tr=sg.up.target+"-"+(upperOf(tr)||sg.up.reps);
+  if(sg.hold) tr=sg.hold.from+"-"+sg.hold.need;
   addEntry(name,sg.w,tr,ts);
   var e=getDay(curDate,true).entries.slice(-1)[0];
   if(sg.last){var d=parse(sg.last.date);e.prev=(d.getMonth()+1)+"/"+d.getDate()+"："+setsSummary(doneSets(sg.last.entry),exInfo(name).u);}
   if(sg.up) e.up=sg.up;
+  if(sg.hold) e.hold=sg.hold;
 }
 /* 今日のメニューを自動で入れる。まだ手を付けていない（編集も記録もない）日は、同期で記録が増えたら作り直す
    → どの端末でも同じ記録から同じ増量の判定になる */
